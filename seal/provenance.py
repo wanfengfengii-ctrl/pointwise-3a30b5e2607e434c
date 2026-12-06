@@ -15,6 +15,8 @@ class SealProvenance:
     shift: str
     program_id: int
     planned_offset: int
+    trial_id: int | None = None
+    audition_id: int | None = None
 
 
 def bind_provenance(db, closed_take):
@@ -41,4 +43,17 @@ def bind_provenance(db, closed_take):
                                 position=position)
     provenance = SealProvenance(take.id, run.id, run.station_id, run.shift,
                                 run.program_id, run.planned_offset)
+    trial_claim = _trial_claim(db, run.id)
+    if trial_claim is not None:
+        provenance = SealProvenance(take.id, run.id, run.station_id, run.shift,
+                                    run.program_id, run.planned_offset,
+                                    trial_claim.trial_id, trial_claim.audition_id)
     return provenance, actual
+
+
+def _trial_claim(db, run_id):
+    try:
+        from trials.recorder import claim_for_run
+    except ImportError:
+        return None
+    return claim_for_run(db, run_id)

@@ -31,9 +31,14 @@ def freeze_take(db, take_id):
         return existing
     closed = finish_take(db, take_id)
     provenance, actual = bind_provenance(db, closed)
+    provenance_data = asdict(provenance)
+    if provenance.trial_id is None:
+        # Ordinary seals keep the original provenance JSON contract.
+        provenance_data.pop('trial_id', None)
+        provenance_data.pop('audition_id', None)
     cursor = db.execute('''
         INSERT INTO seals (take_id, start, stop, provenance, meter, actual)
         VALUES (?, ?, ?, ?, ?, ?)
-    ''', (take_id, closed.meter.start, closed.meter.stop, json.dumps(asdict(provenance)),
+    ''', (take_id, closed.meter.start, closed.meter.stop, json.dumps(provenance_data),
           json.dumps(closed.meter.samples), json.dumps(actual.samples)))
     return get_seal(db, cursor.lastrowid)

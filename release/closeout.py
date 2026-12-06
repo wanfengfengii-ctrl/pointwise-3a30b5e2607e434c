@@ -29,6 +29,9 @@ from seal.retire import get_retirement_status, retire_take_readback
 from take.coverage import init_meter_samples, measure_coverage, record_meter_chunk
 from take.meter import simulate_meter, validate_voice_samples
 from take.session import get_take, init_takes, open_take
+from trials.common import PendingWorkshop, role
+from trials import desk as desk_trials
+from trials import recorder as recorder_trials
 from workshop import WorkshopError, connect_database, coordinate
 
 
@@ -43,6 +46,7 @@ def initialize_workshop(path):
             init_catalog, init_publications, init_stations, init_settings,
             init_playouts, init_readbacks, init_takes, init_meter_samples,
             init_seals, init_auditions, init_films, init_receipts,
+            desk_trials.init_film_trials, recorder_trials.init_trial_claims,
         ):
             initialize(db)
 
@@ -73,7 +77,96 @@ def _read_take(db, take_id):
 
 def _issue(db, request_id, audition_id):
     film, receipt = issue_film(db, request_id, audition_id)
-    return {'film': film, 'receipt': receipt}
+    result = {'film': film, 'receipt': receipt}
+    trial = desk_trials.find_trial_for_audition(db, audition_id) if role() == 'desk' else None
+    if trial is not None and trial.evidence is not None:
+        result['evidence'] = trial.evidence
+    return result
+
+
+def _register_film_trial(db, request_id, audition_id, station_id):
+    trial = desk_trials.register_trial(db, request_id, audition_id, station_id)
+    return _trial_view(trial)
+
+
+def _offer_film_trial(db, request_id, trial_id):
+    return _trial_view(desk_trials.offer_trial(db, request_id, trial_id))
+
+
+def _cancel_film_trial(db, request_id, trial_id):
+    return _trial_view(desk_trials.cancel_trial(db, request_id, trial_id))
+
+
+def _get_film_trial(db, trial_id):
+    if role() != 'desk':
+        raise WorkshopError('trial_role_mismatch',
+                            'Film trials are registered at the editing desk', 404)
+    return _trial_view(desk_trials.get_film_trial(db, trial_id))
+
+
+def _trial_view(trial):
+    return {
+        'trial_id': trial.id,
+        'audition_id': trial.audition_id,
+        'station_id': trial.station_id,
+        'phase': trial.phase,
+        'cutoff': trial.cutoff,
+        'start': trial.start,
+        'stop': trial.stop,
+        'samples': list(trial.samples),
+        'evidence': trial.evidence,
+        'receipt': trial.receipt,
+    }
+
+
+def _play_trial_run(db, request_id, trial_id):
+    if role() != 'recorder':
+        raise WorkshopError('trial_role_mismatch',
+                            'Trial playouts are served by the recording station', 404)
+    return recorder_trials.play_trial_run(db, request_id, trial_id)
+
+
+def _accept_trial_claim(db, request_id, trial_id, audition_id, station_id, start, stop, samples):
+    return recorder_trials.accept_claim(db, request_id, trial_id, audition_id, station_id,
+                                        start, stop, samples)
+
+
+def _register_film_trial_payload(db, payload):
+    return _register_film_trial(db, **desk_trials.parse_register_payload(payload))
+
+
+def _offer_film_trial_payload(db, payload):
+    return _offer_film_trial(db, **desk_trials.parse_trial_payload(payload))
+
+
+def _cancel_film_trial_payload(db, payload):
+    return _cancel_film_trial(db, **desk_trials.parse_trial_payload(payload))
+
+
+def _play_trial_run_payload(db, payload):
+    return _play_trial_run(db, **recorder_trials.parse_trial_payload(payload))
+
+
+def _accept_trial_claim_payload(db, payload):
+    return _accept_trial_claim(db, **recorder_trials.parse_claim_payload(payload))
+
+
+def _accept_trial_cancellation_payload(db, payload):
+    return _accept_trial_cancellation(db, **recorder_trials.parse_trial_payload(payload))
+
+
+def _report_trial_evidence_payload(db, payload):
+    if set(payload) != {'trial_id'}:
+        raise WorkshopError('invalid_request', 'Expected only trial_id', 400)
+    return _report_trial_evidence(db, recorder_trials.positive_field(payload, 'trial_id'))
+
+
+def _accept_trial_cancellation(db, request_id, trial_id):
+    return recorder_trials.accept_cancellation(db, request_id, trial_id)
+
+
+def _report_trial_evidence(db, trial_id):
+    return recorder_trials.trial_evidence(db, trial_id)
 
 
 _GET = {
@@ -88,6 +181,7 @@ _GET = {
     '/auditions': (resolve_audition, 'audition_id', int),
     '/films': (collect_film, 'film_id', int),
     '/closeout': (list_closeout, 'shift', str),
+    '/film-trials': (_get_film_trial, 'trial_id', int),
 }
 _POST = {
     '/drafts': register_draft,
@@ -102,9 +196,20 @@ _POST = {
     '/retirements': retire_take_readback,
     '/auditions': create_audition,
     '/films': _issue,
+    '/film-trials': _register_film_trial_payload,
+    '/film-trials/offer': _offer_film_trial_payload,
+    '/film-trials/cancel': _cancel_film_trial_payload,
+    '/trial-runs': _play_trial_run_payload,
+    '/internal/trial-claims': _accept_trial_claim_payload,
+    '/internal/trial-cancellations': _accept_trial_cancellation_payload,
+    '/internal/trial-evidence': _report_trial_evidence_payload,
 }
 _PATCH = {'/drafts': update_draft, '/takes': record_meter_chunk}
 _READ_POSTS = {'/meter-simulations', '/previews'}
+_PAYLOAD_POSTS = {
+    '/film-trials', '/film-trials/offer', '/film-trials/cancel', '/trial-runs',
+    '/internal/trial-claims', '/internal/trial-cancellations', '/internal/trial-evidence',
+}
 
 
 def _encode(value):
@@ -170,7 +275,10 @@ def _handler(path):
                 raise WorkshopError('route_not_found', 'Endpoint not found', 404)
             if target.query:
                 raise WorkshopError('invalid_request', 'Send parameters in the JSON body', 400)
-            return routes[target.path], self._read_body(), target.path not in _READ_POSTS
+            payload = self._read_body()
+            if target.path in _PAYLOAD_POSTS:
+                return routes[target.path], {'payload': payload}, True
+            return routes[target.path], payload, target.path not in _READ_POSTS
 
         def _dispatch(self):
             try:
@@ -182,6 +290,12 @@ def _handler(path):
                         raise WorkshopError('invalid_request', str(exc), 400) from exc
                     db.execute('BEGIN IMMEDIATE' if writes else 'BEGIN')
                     result = fn(db, **params)
+            except PendingWorkshop as exc:
+                body = {'error': {'code': exc.code, 'message': str(exc)}}
+                if isinstance(exc.payload, dict):
+                    body.update(exc.payload)
+                self._send_json(exc.status, body)
+                return
             except WorkshopError as exc:
                 self._send_json(exc.status, _error_body(exc))
                 return

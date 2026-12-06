@@ -54,9 +54,16 @@ python3 -B -m release.closeout serve --database workshop.sqlite --port 8765
 | `GET /retirements` | `take_id` | 清退状态 |
 | `POST /auditions` | `seal_id, program_id, start, stop` | 试听及固定出处，或带试听身份的无法确定响应 |
 | `GET /auditions` | `audition_id` | 原试听判定和出处 |
-| `POST /films` | `request_id, audition_id` | `film` 与 `receipt` |
-| `GET /films` | `film_id` | 原成片与原首执 |
+| `POST /films` | `request_id, audition_id` | `film` 与 `receipt`；候签片另附 `evidence` |
+| `GET /films` | `film_id` | 原成片与原首执；候签片另附 `evidence` |
 | `GET /closeout` | `shift` | 本班成功实交首执，按签发次序排列 |
+| `POST /film-trials` | `request_id, audition_id, station_id` | 编务台登记候签片试录单（仅编务台） |
+| `POST /film-trials/offer` | `request_id, trial_id` | 交单到录音台，领妥后阶段为 `ready` |
+| `POST /film-trials/cancel` | `request_id, trial_id` | 撤办；结果未明返 202，过截止点返 409 |
+| `GET /film-trials` | `trial_id` | 试录单阶段、截止点、核实证据与首执（仅编务台） |
+| `POST /trial-runs` | `request_id, trial_id` | 录音台按候签原区间零偏移实送一次（仅录音台） |
+
+候签片试录的完整契约见 [FILM_TRIALS.md](FILM_TRIALS.md)。两端各用独立数据库，经 `WORKSHOP_TRIAL_ROLE`、`WORKSHOP_TRIAL_PEER` 与 `WORKSHOP_TRIAL_CUTOFF`（`offer` 或 `playout`）协作；`/internal/trial-*` 仅供两端内部 HTTP 交接使用。具名试录每单只产生一个实送任次，具名试录的申报范围必须覆盖候签片整段；具名封条的 `provenance` 带 `trial_id` 与 `audition_id`，普通封条 JSON 契约不变。同号同参请求在失答或重开后复领原成功响应，改参返 409，结构错误返 400，未知引用返 404，尚待核实返 202。
 
 `start` 和 `stop` 是同一时间轴上的有符号整数坐标。区间为 `[start,stop)`，样本按坐标从小到大排列，一次片段提交连续占用对应数量的坐标。草稿、表头、模拟人声、偏移均要求整数，拒绝空数组、`null` 样本及布尔值。一次实送任次最多登记一份试录，试录范围可在实送范围内取非空子段。同值重叠只计一次；冲突或任次不符时整次拒绝。
 

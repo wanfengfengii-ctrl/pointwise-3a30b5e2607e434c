@@ -34,12 +34,27 @@ def open_take(db, run_id, start, stop):
     if existing is not None:
         raise WorkshopError('run_used', 'This monitor run already belongs to a take', 409,
                             take_id=existing['id'])
+    trial_claim = _trial_claim(db, run_id)
+    if trial_claim is not None and (start, stop) != (run.start, run.stop):
+        raise WorkshopError('trial_span_required',
+                            'A named film-trial take must cover the whole original trial interval',
+                            409, start=start, stop=stop,
+                            trial_start=run.start, trial_stop=run.stop)
     read_actual(db, run_id)
     cursor = db.execute(
         "INSERT INTO takes (run_id, start, stop, state) VALUES (?, ?, ?, 'open')",
         (run_id, start, stop),
     )
     return get_take(db, cursor.lastrowid)
+
+
+def _trial_claim(db, run_id):
+    """Return the named trial claim when this run belongs to one."""
+    try:
+        from trials.recorder import claim_for_run
+    except ImportError:
+        return None
+    return claim_for_run(db, run_id)
 
 
 def get_take(db, take_id):
